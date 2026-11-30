@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>لوحة تحكم IoT | HiveMQ & Firebase</title>
+    
+    <!-- استيراد خط Tajawal العربي العصري -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+    
+    <!-- استيراد Tailwind CSS للتصميم المتجاوب -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- استيراد مكتبة MQTT.js للاتصال بـ HiveMQ عبر WebSockets -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    
+    <!-- استيراد أيقونات Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Tajawal', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* تأثيرات توهج مخصصة للمصابيح */
+        .led-glow-2 { box-shadow: 0 0 25px rgba(239, 68, 68, 0.6); }
+        .led-glow-4 { box-shadow: 0 0 25px rgba(34, 197, 94, 0.6); }
+        .led-glow-6 { box-shadow: 0 0 25px rgba(59, 130, 246, 0.6); }
+        
+        /* تخصيص شريط التمرير للسجل */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #1e293b; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col justify-between selection:bg-indigo-500 selection:text-white">
+
+    <!-- الشريط العلوي (Navbar) -->
+    <header class="bg-slate-900/80 backdrop-blur-md border-b border-slate-800 sticky top-0 z-40">
+        <div class="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <div class="bg-indigo-600 p-2.5 rounded-xl shadow-lg shadow-indigo-500/30">
+                    <i data-lucide="cpu" class="w-6 h-6 text-white"></i>
+                </div>
+                <div>
+                    <h1 class="text-xl font-bold bg-gradient-to-l from-indigo-400 to-cyan-400 bg-clip-text text-transparent">
+                        مركز التحكم الذكي (IoT)
+                    </h1>
+                    <p class="text-xs text-slate-400">HiveMQ MQTT + Firebase Cloud</p>
+                </div>
+            </div>
+
+            <!-- مؤشرات حالة الاتصال -->
+            <div class="flex items-center gap-3">
+                <!-- حالة MQTT -->
+                <div id="mqtt-status-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-medium">
+                    <span id="mqtt-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                    <span id="mqtt-status-text">جاري الاتصال بـ HiveMQ...</span>
+                </div>
+
+                <!-- زر إعدادات Broker -->
+                <button onclick="toggleSettingsModal()" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition border border-slate-700" title="إعدادات الاتصال">
+                    <i data-lucide="settings" class="w-5 h-5"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- المحتوى الرئيسي -->
+    <main class="max-w-6xl w-full mx-auto px-4 py-8 flex-grow space-y-8">
+        
+        <!-- بطاقة معلومات الموضوع (Topic Info) والتحكم الجماعي -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col md:flex-row items-center justify-between gap-4 shadow-xl">
+            <div class="flex items-center gap-3 w-full md:w-auto">
+                <div class="p-3 bg-slate-800 rounded-xl text-cyan-400">
+                    <i data-lucide="radio" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <span class="text-xs text-slate-400 block">مسار النشر الأساسي (Base Topic):</span>
+                    <div class="flex items-center gap-2 mt-0.5">
+                        <code id="display-base-topic" class="text-sm font-mono bg-slate-950 px-2.5 py-1 rounded-lg text-cyan-300 border border-slate-800">iot/esp32/leds</code>
+                        <button onclick="copyTopic()" class="text-slate-400 hover:text-white p-1" title="نسخ المسار">
+                            <i data-lucide="copy" class="w-4 h-4"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- أزرار التحكم الجماعي -->
+            <div class="flex items-center gap-3 w-full md:w-auto justify-end">
+                <button onclick="controlAllLeds(true)" class="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-sm transition shadow-lg shadow-emerald-600/20">
+                    <i data-lucide="power" class="w-4 h-4"></i>
+                    تشغيل الكل
+                </button>
+                <button onclick="controlAllLeds(false)" class="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-medium text-sm transition shadow-lg shadow-rose-600/20">
+                    <i data-lucide="power-off" class="w-4 h-4"></i>
+                    إطفاء الكل
+                </button>
+            </div>
+        </div>
+
+        <!-- شبكة البطاقات للمصابيح الثلاثة (Pin 2, Pin 4, Pin 6) -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            
+            <!-- المصباح 1 - Pin 2 -->
+            <div id="card-pin-2" class="bg-slate-900 border border-slate-800 rounded-3xl p-6 transition-all duration-300 flex flex-col justify-between relative overflow-hidden">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <span class="inline-block px-3 py-1 rounded-full text-xs font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20 mb-2">
+                            GPIO / PIN 2
+                        </span>
+                        <h2 class="text-xl font-bold text-white">المصباح الأول (أحمر)</h2>
+                        <p class="text-xs text-slate-400 mt-1 font-mono" dir="ltr">Topic: .../pin2</p>
+                    </div>
+                    <!-- أيقونة المصباح المتوهجة -->
+                    <div id="icon-container-2" class="w-14 h-14 rounded-2xl bg-slate-800 flex items-center justify-center transition-all duration-300">
+                        <i data-lucide="lightbulb" id="icon-2" class="w-7 h-7 text-slate-500 transition-colors duration-300"></i>
+                    </div>
+                </div>
+
+                <div class="mt-8 pt-4 border-t border-slate-800/80 flex items-center justify-between">
+                    <div>
+                        <span class="text-xs text-slate-400 block">الحالة الحالية</span>
+                        <span id="status-text-2" class="text-base font-bold text-slate-400">مطفأ (OFF)</span>
+                    </div>
+                    
+                    <!-- زر التبديل (Toggle Switch) -->
+                    <button id="btn-toggle-2" onclick="toggleLed(2)" class="px-6 py-3 rounded-xl font-bold text-sm transition-all duration-200 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+                        تشغيل
+                    </button>
+                </div>
+            </div>
+
+            <!-- المصباح 2 - Pin 4 -->
+            <div id="card-pin-4" class="bg-slate-900 border border-slate-800 rounded-3xl p-6 transition-all duration-300 flex flex-col justify-between relative overflow-hidden">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <span class="inline-block px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 mb-2">
+                            GPIO / PIN 4
+                        </span>
+                        <h2 class="text-xl font-bold text-white">المصباح الثاني (أخضر)</h2>
+                        <p class="text-xs text-slate-400 mt-1 font-mono" dir="ltr">Topic: .../pin4</p>
+                    </div>
+                    <div id="icon-container-4" class="w-14 h-14 rounded-2xl bg-slate-800 flex items-center justify-center transition-all duration-300">
+                        <i data-lucide="lightbulb" id="icon-4" class="w-7 h-7 text-slate-500 transition-colors duration-300"></i>
+                    </div>
+                </div>
+
+                <div class="mt-8 pt-4 border-t border-slate-800/80 flex items-center justify-between">
+                    <div>
+                        <span class="text-xs text-slate-400 block">الحالة الحالية</span>
+                        <span id="status-text-4" class="text-base font-bold text-slate-400">مطفأ (OFF)</span>
+                    </div>
+                    
+                    <button id="btn-toggle-4" onclick="toggleLed(4)" class="px-6 py-3 rounded-xl font-bold text-sm transition-all duration-200 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+                        تشغيل
+                    </button>
+                </div>
+            </div>
+
+            <!-- المصباح 3 - Pin 6 -->
+            <div id="card-pin-6" class="bg-slate-900 border border-slate-800 rounded-3xl p-6 transition-all duration-300 flex flex-col justify-between relative overflow-hidden">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <span class="inline-block px-3 py-1 rounded-full text-xs font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20 mb-2">
+                            GPIO / PIN 6
+                        </span>
+                        <h2 class="text-xl font-bold text-white">المصباح الثالث (أزرق)</h2>
+                        <p class="text-xs text-slate-400 mt-1 font-mono" dir="ltr">Topic: .../pin6</p>
+                    </div>
+                    <div id="icon-container-6" class="w-14 h-14 rounded-2xl bg-slate-800 flex items-center justify-center transition-all duration-300">
+                        <i data-lucide="lightbulb" id="icon-6" class="w-7 h-7 text-slate-500 transition-colors duration-300"></i>
+                    </div>
+                </div>
+
+                <div class="mt-8 pt-4 border-t border-slate-800/80 flex items-center justify-between">
+                    <div>
+                        <span class="text-xs text-slate-400 block">الحالة الحالية</span>
+                        <span id="status-text-6" class="text-base font-bold text-slate-400">مطفأ (OFF)</span>
+                    </div>
+                    
+                    <button id="btn-toggle-6" onclick="toggleLed(6)" class="px-6 py-3 rounded-xl font-bold text-sm transition-all duration-200 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+                        تشغيل
+                    </button>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- قسم سجل العمليات المحفوظة في Firebase -->
+        <div class="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl">
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+                <div class="flex items-center gap-3">
+                    <div class="p-2.5 bg-amber-500/10 text-amber-400 rounded-xl border border-amber-500/20">
+                        <i data-lucide="database" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-lg font-bold text-white">سجل العمليات (Firebase Firestore)</h3>
+                        <p class="text-xs text-slate-400">يتم حفظ ومزامنة جميع أوامر التشغيل والإطفاء سحابياً في الوقت الفعلي</p>
+                    </div>
+                </div>
+                <span id="db-status" class="text-xs px-3 py-1 rounded-full bg-slate-800 text-slate-400">
+                    جاري الاتصال بقاعدة البيانات...
+                </span>
+            </div>
+
+            <!-- جدول السجل -->
+            <div class="overflow-x-auto max-h-72 overflow-y-auto rounded-xl border border-slate-800">
+                <table class="w-full text-right border-collapse">
+                    <thead class="bg-slate-950 text-slate-400 text-xs uppercase sticky top-0">
+                        <tr>
+                            <th class="py-3.5 px-4 font-semibold">المنفذ (Pin)</th>
+                            <th class="py-3.5 px-4 font-semibold">الأمر / الحالة</th>
+                            <th class="py-3.5 px-4 font-semibold">مسار MQTT</th>
+                            <th class="py-3.5 px-4 font-semibold">التوقيت</th>
+                        </tr>
+                    </thead>
+                    <tbody id="logs-table-body" class="divide-y divide-slate-800/60 text-sm">
+                        <tr>
+                            <td colspan="4" class="py-8 text-center text-slate-500">
+                                جاري تحميل السجلات من Firebase...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- تذييل الصفحة -->
+    <footer class="border-t border-slate-900 py-6 text-center text-xs text-slate-500">
+        <p>جاهز للنشر على GitHub Pages • متصل بـ HiveMQ Public Broker & Firebase</p>
+    </footer>
+
+    <!-- نافذة إعدادات HiveMQ المنبثقة (Modal) -->
+    <div id="settings-modal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+                <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <i data-lucide="sliders" class="w-5 h-5 text-indigo-400"></i>
+                    إعدادات HiveMQ MQTT
+                </h3>
+                <button onclick="toggleSettingsModal()" class="text-slate-400 hover:text-white">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <div class="space-y-4 text-sm">
+                <div>
+                    <label class="block text-slate-300 mb-1.5 font-medium">رابط الوسيط (Broker WebSocket URL)</label>
+                    <input type="text" id="input-broker-url" value="wss://broker.hivemq.com:8884/mqtt" dir="ltr"
+                        class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-200 font-mono text-xs focus:outline-none focus:border-indigo-500">
+                </div>
+
+                <div>
+                    <label class="block text-slate-300 mb-1.5 font-medium">المسار الأساسي (Base Topic)</label>
+                    <input type="text" id="input-base-topic" value="iot/esp32/leds" dir="ltr"
+                        class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-200 font-mono text-xs focus:outline-none focus:border-indigo-500">
+                    <p class="text-xs text-slate-500 mt-1">سيتم النشر على: <span class="font-mono text-slate-400">topic/pin2</span>, <span class="font-mono text-slate-400">topic/pin4</span>, <span class="font-mono text-slate-400">topic/pin6</span></p>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-slate-300 mb-1.5 font-medium">اسم المستخدم (اختياري)</label>
+                        <input type="text" id="input-username" placeholder="للـ HiveMQ Cloud" dir="ltr"
+                            class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-slate-200 text-xs focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-slate-300 mb-1.5 font-medium">كلمة المرور (اختياري)</label>
+                        <input type="password" id="input-password" placeholder="••••••••" dir="ltr"
+                            class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-slate-200 text-xs focus:outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+            </div>
+
+            <div class="pt-3 flex items-center justify-end gap-3 border-t border-slate-800">
+                <button onclick="toggleSettingsModal()" class="px-4 py-2 rounded-xl text-sm text-slate-400 hover:text-white">إلغاء</button>
+                <button onclick="saveAndReconnectMqtt()" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold transition">
+                    حفظ وإعادة الاتصال
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- إشعار منبثق (Toast Notification) بديل لـ alert() -->
+    <div id="toast" class="fixed bottom-5 left-5 bg-slate-800 border border-slate-700 text-white px-4 py-3 rounded-2xl shadow-2xl transform translate-y-20 opacity-0 transition-all duration-300 flex items-center gap-3 z-50 text-sm">
+        <i data-lucide="info" class="w-5 h-5 text-cyan-400"></i>
+        <span id="toast-message">تم تنفيذ العملية</span>
+    </div>
+
+    <!-- كود JavaScript وربط Firebase & HiveMQ -->
+    <script type="module">
+        // استيراد مكتبات Firebase الإصدار 11.6.1
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, addDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // تفعيل الأيقونات
+        lucide.createIcons();
+
+        // 1. إعدادات Firebase الخاصة بمشروعك
+        const userFirebaseConfig = {
+            apiKey: "AIzaSyB50KlcVa7grB-fZvzx_M7McfXY6oecC04",
+            authDomain: "three-610d2.firebaseapp.com",
+            projectId: "three-610d2",
+            storageBucket: "three-610d2.firebasestorage.app",
+            messagingSenderId: "255112587489",
+            appId: "1:255112587489:web:f2592464e673c66dd56fa0",
+            measurementId: "G-MESLGBBDCN"
+        };
+
+        // استخدام إعدادات البيئة إن وجدت أو إعداداتك المباشرة
+        const firebaseConfig = typeof __firebase_config !== 'undefined' 
+            ? JSON.parse(__firebase_config) 
+            : userFirebaseConfig;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'three-610d2';
+
+        // تهيئة Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // متغيرات الحالة العامة
+        let currentUser = null;
+        let mqttClient = null;
+        let baseTopic = "iot/esp32/leds";
+        let brokerUrl = "wss://broker.hivemq.com:8884/mqtt";
+        
+        // حالة المصابيح الحالية
+        const ledStates = {
+            2: false,
+            4: false,
+            6: false
+        };
+
+        // 2. مصادقة Firebase والاستماع للبيانات
+        async function initFirebase() {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    const cred = await signInWithCustomToken(auth, __initial_auth_token);
+                    currentUser = cred.user;
+                } else {
+                    const cred = await signInAnonymously(auth);
+                    currentUser = cred.user;
+                }
+                
+                document.getElementById('db-status').textContent = "متصل بـ Firebase ✓";
+                document.getElementById('db-status').className = "text-xs px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
+
+                // بدء الاستماع لحالة المصابيح وسجل العمليات
+                listenToLedStates();
+                listenToActionLogs();
+            } catch (error) {
+                console.error("Firebase Auth Error:", error);
+                document.getElementById('db-status').textContent = "خطأ في الاتصال بـ Firebase";
+                document.getElementById('db-status').className = "text-xs px-3 py-1 rounded-full bg-rose-500/10 text-rose-400";
+            }
+        }
+
+        // الاستماع الفوري لحالة المصابيح المحفوظة في Firestore
+        function listenToLedStates() {
+            if (!currentUser) return;
+            const stateDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'iot_devices', 'leds_state');
+            
+            onSnapshot(stateDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    if (typeof data.pin2 === 'boolean') updateLedUI(2, data.pin2);
+                    if (typeof data.pin4 === 'boolean') updateLedUI(4, data.pin4);
+                    if (typeof data.pin6 === 'boolean') updateLedUI(6, data.pin6);
+                }
+            }, (error) => {
+                console.error("Error listening to LED states:", error);
+            });
+        }
+
+        // الاستماع الفوري لسجل العمليات من Firestore
+        function listenToActionLogs() {
+            if (!currentUser) return;
+            const logsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'iot_logs');
+            
+            onSnapshot(logsColRef, (snapshot) => {
+                const logs = [];
+                snapshot.forEach((doc) => {
+                    logs.push({ id: doc.id, ...doc.data() });
+                });
+                
+                // ترتيب السجلات في الذاكرة من الأحدث للأقدم
+                logs.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                renderLogsTable(logs.slice(0, 20)); // عرض آخر 20 عملية
+            }, (error) => {
+                console.error("Error listening to logs:", error);
+            });
+        }
+
+        // تحديث واجهة المستخدم للمصباح
+        function updateLedUI(pin, isOn) {
+            ledStates[pin] = isOn;
+            const card = document.getElementById(`card-pin-${pin}`);
+            const iconContainer = document.getElementById(`icon-container-${pin}`);
+            const icon = document.getElementById(`icon-${pin}`);
+            const statusText = document.getElementById(`status-text-${pin}`);
+            const btn = document.getElementById(`btn-toggle-${pin}`);
+
+            const colorMap = {
+                2: { border: 'border-rose-500/50', bg: 'bg-rose-500', text: 'text-rose-400', glow: 'led-glow-2' },
+                4: { border: 'border-emerald-500/50', bg: 'bg-emerald-500', text: 'text-emerald-400', glow: 'led-glow-4' },
+                6: { border: 'border-blue-500/50', bg: 'bg-blue-500', text: 'text-blue-400', glow: 'led-glow-6' }
+            };
+
+            const theme = colorMap[pin];
+
+            if (isOn) {
+                card.classList.add(theme.border);
+                card.classList.remove('border-slate-800');
+                iconContainer.className = `w-14 h-14 rounded-2xl ${theme.bg} flex items-center justify-center transition-all duration-300 ${theme.glow}`;
+                icon.classList.remove('text-slate-500');
+                icon.classList.add('text-white');
+                statusText.textContent = "يعمل (ON)";
+                statusText.className = `text-base font-bold ${theme.text}`;
+                btn.textContent = "إطفاء";
+                btn.className = `px-6 py-3 rounded-xl font-bold text-sm transition-all duration-200 ${theme.bg} text-white shadow-lg`;
+            } else {
+                card.classList.remove(theme.border);
+                card.classList.add('border-slate-800');
+                iconContainer.className = "w-14 h-14 rounded-2xl bg-slate-800 flex items-center justify-center transition-all duration-300";
+                icon.classList.add('text-slate-500');
+                icon.classList.remove('text-white');
+                statusText.textContent = "مطفأ (OFF)";
+                statusText.className = "text-base font-bold text-slate-400";
+                btn.textContent = "تشغيل";
+                btn.className = "px-6 py-3 rounded-xl font-bold text-sm transition-all duration-200 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700";
+            }
+        }
+
+        // 3. الاتصال بوسيط HiveMQ عبر WebSockets
+        function connectMqtt(username = '', password = '') {
+            if (mqttClient) {
+                mqttClient.end();
+            }
+
+            updateMqttStatus('connecting');
+            const clientId = 'web_iot_' + Math.random().toString(16).substr(2, 8);
+            
+            const options = {
+                clientId: clientId,
+                clean: true,
+                reconnectPeriod: 4000
+            };
+
+            if (username) options.username = username;
+            if (password) options.password = password;
+
+            try {
+                mqttClient = mqtt.connect(brokerUrl, options);
+
+                mqttClient.on('connect', () => {
+                    updateMqttStatus('connected');
+                    showToast('تم الاتصال بنجاح بخادم HiveMQ');
+                    // الاشتراك في المواضيع لاستقبال أي تحديثات من المتحكم (ESP32/Arduino)
+                    mqttClient.subscribe(`${baseTopic}/#`);
+                });
+
+                mqttClient.on('message', (topic, message) => {
+                    const payload = message.toString().toUpperCase();
+                    const isOn = (payload === 'ON' || payload === '1' || payload === 'TRUE');
+                    
+                    if (topic.endsWith('/pin2') && ledStates[2] !== isOn) updateLedUI(2, isOn);
+                    if (topic.endsWith('/pin4') && ledStates[4] !== isOn) updateLedUI(4, isOn);
+                    if (topic.endsWith('/pin6') && ledStates[6] !== isOn) updateLedUI(6, isOn);
+                });
+
+                mqttClient.on('error', (err) => {
+                    console.error('MQTT Error:', err);
+                    updateMqttStatus('error');
+                });
+
+                mqttClient.on('offline', () => {
+                    updateMqttStatus('offline');
+                });
+            } catch (e) {
+                console.error('MQTT Connection Exception:', e);
+                updateMqttStatus('error');
+            }
+        }
+
+        function updateMqttStatus(status) {
+            const badge = document.getElementById('mqtt-status-badge');
+            const dot = document.getElementById('mqtt-dot');
+            const text = document.getElementById('mqtt-status-text');
+
+            if (status === 'connected') {
+                badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium";
+                dot.className = "w-2 h-2 rounded-full bg-emerald-400";
+                text.textContent = "متصل بـ HiveMQ";
+            } else if (status === 'connecting') {
+                badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-medium";
+                dot.className = "w-2 h-2 rounded-full bg-amber-400 animate-pulse";
+                text.textContent = "جاري الاتصال...";
+            } else {
+                badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium";
+                dot.className = "w-2 h-2 rounded-full bg-rose-400";
+                text.textContent = "غير متصل بـ HiveMQ";
+            }
+        }
+
+        // 4. التحكم في المصابيح وحفظ البيانات في Firebase
+        window.toggleLed = async function(pin) {
+            const newState = !ledStates[pin];
+            await setLedState(pin, newState);
+        };
+
+        window.controlAllLeds = async function(state) {
+            await setLedState(2, state);
+            await setLedState(4, state);
+            await setLedState(6, state);
+            showToast(state ? 'تم تشغيل جميع المصابيح' : 'تم إطفاء جميع المصابيح');
+        };
+
+        async function setLedState(pin, isOn) {
+            const command = isOn ? 'ON' : 'OFF';
+            const topic = `${baseTopic}/pin${pin}`;
+
+            // 1. تحديث الواجهة فوراً للاستجابة السريعة
+            updateLedUI(pin, isOn);
+
+            // 2. إرسال الأمر عبر HiveMQ MQTT
+            if (mqttClient && mqttClient.connected) {
+                mqttClient.publish(topic, command, { retain: true });
+            } else {
+                showToast('تنبيه: غير متصل بـ HiveMQ، تم الحفظ في قاعدة البيانات فقط');
+            }
+
+            // 3. حفظ الحالة والسجل في Firebase Firestore
+            if (currentUser) {
+                try {
+                    const stateDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'iot_devices', 'leds_state');
+                    await setDoc(stateDocRef, {
+                        [`pin${pin}`]: isOn,
+                        lastUpdated: Date.now()
+                    }, { merge: true });
+
+                    const logsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'iot_logs');
+                    await addDoc(logsColRef, {
+                        pin: pin,
+                        state: command,
+                        topic: topic,
+                        timestamp: Date.now(),
+                        dateString: new Date().toLocaleString('ar-EG')
+                    });
+                } catch (err) {
+                    console.error("Error saving to Firebase:", err);
+                }
+            }
+        }
+
+        // رسم جدول السجلات
+        function renderLogsTable(logs) {
+            const tbody = document.getElementById('logs-table-body');
+            if (logs.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="4" class="py-8 text-center text-slate-500">لا توجد عمليات مسجلة بعد. اضغط على أي زر للبدء!</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = logs.map(log => {
+                const isOn = log.state === 'ON';
+                const badgeClass = isOn 
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
+                    : 'bg-rose-500/10 text-rose-400 border-rose-500/20';
+                
+                return `
+                    <tr class="hover:bg-slate-800/40 transition">
+                        <td class="py-3 px-4 font-bold text-slate-200">Pin ${log.pin}</td>
+                        <td class="py-3 px-4">
+                            <span class="px-2.5 py-0.5 rounded-full text-xs font-bold border ${badgeClass}">
+                                ${isOn ? 'تشغيل (ON)' : 'إطفاء (OFF)'}
+                            </span>
+                        </td>
+                        <td class="py-3 px-4 font-mono text-xs text-cyan-400" dir="ltr">${log.topic}</td>
+                        <td class="py-3 px-4 text-xs text-slate-400">${log.dateString || '-'}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        // 5. دوال الواجهة المساعدة (Modal & Toast & Copy)
+        window.toggleSettingsModal = function() {
+            const modal = document.getElementById('settings-modal');
+            modal.classList.toggle('hidden');
+            modal.classList.toggle('flex');
+        };
+
+        window.saveAndReconnectMqtt = function() {
+            brokerUrl = document.getElementById('input-broker-url').value.trim();
+            baseTopic = document.getElementById('input-base-topic').value.trim();
+            const username = document.getElementById('input-username').value.trim();
+            const password = document.getElementById('input-password').value.trim();
+
+            document.getElementById('display-base-topic').textContent = baseTopic;
+            toggleSettingsModal();
+            connectMqtt(username, password);
+        };
+
+        window.copyTopic = function() {
+            const text = document.getElementById('display-base-topic').textContent;
+            const tempInput = document.createElement('input');
+            tempInput.value = text;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+            showToast('تم نسخ مسار MQTT بنجاح');
+        };
+
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            document.getElementById('toast-message').textContent = msg;
+            toast.classList.remove('translate-y-20', 'opacity-0');
+            setTimeout(() => {
+                toast.classList.add('translate-y-20', 'opacity-0');
+            }, 3000);
+        }
+
+        // بدء التشغيل عند تحميل الصفحة
+        window.addEventListener('DOMContentLoaded', () => {
+            initFirebase();
+            connectMqtt();
+        });
+    </script>
+</body>
+</html>
